@@ -1,0 +1,35 @@
+{
+  "allFiles": [
+    {
+      "file": "/storage/emulated/0/CodeOnTheGoProjects/Dynamic Motion/app/build.gradle.kts",
+      "selection": {
+        "end": {
+          "column": 1,
+          "index": 3134,
+          "line": 111
+        },
+        "start": {
+          "column": 1,
+          "index": 3134,
+          "line": 111
+        }
+      }
+    },
+    {
+      "file": "/storage/emulated/0/CodeOnTheGoProjects/Dynamic Motion/build.gradle.kts",
+      "selection": {
+        "end": {
+          "column": 1,
+          "index": 211,
+          "line": 7
+        },
+        "start": {
+          "column": 0,
+          "index": 0,
+          "line": 0
+        }
+      }
+    }
+  ],
+  "selectedFile": "/storage/emulated/0/CodeOnTheGoProjects/Dynamic Motion/app/build.gradle.kts"
+}

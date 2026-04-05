@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Zoryx</string>
+    <string name="accessibility_service_label">Zoryx Dynamic Island</string>
+    <string name="accessibility_service_description">يُستخدم لعرض Dynamic Island فوق جميع التطبيقات. هذا الإذن مطلوب لعرض الجزيرة على الشاشة.</string>
+    <string name="notification_service_label">Zoryx Notifications</string>
+</resources>
