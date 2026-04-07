@@ -1,6 +1,7 @@
 package io.dynamicmotion.zoryx.plugins
 
 import androidx.compose.runtime.Composable
+import io.dynamicmotion.zoryx.core.Constants
 import io.dynamicmotion.zoryx.services.OverlayService
 
 /**
@@ -167,9 +168,15 @@ abstract class BasePlugin {
     
     /**
      * حجم Plugin في الحالة الموسعة (Expanded)
+     * @param screenWidth عرض الشاشة بالـ Dp (للحساب التكيفي)
      * @return زوج (العرض, الارتفاع) بالـ Dp
      */
-    open fun getExpandedSize(): Pair<Int, Int> = Pair(350, 200)
+    open fun getExpandedSize(screenWidth: Int? = null): Pair<Int, Int> {
+        // إذا تم تمرير عرض الشاشة، استخدمه للحساب التكيفي
+        val width = screenWidth?.let { it - Constants.Island.EXPANDED_MARGIN_DP } 
+            ?: Constants.Island.EXPANDED_WIDTH_DP
+        return Pair(width, 200)
+    }
     
     // ═══════════════════════════════════════════════════════════
     // الإعدادات

@@ -14,6 +14,7 @@ import io.dynamicmotion.zoryx.core.Constants
 import io.dynamicmotion.zoryx.core.cache.ImageCache
 import io.dynamicmotion.zoryx.core.notification.NotificationData
 import io.dynamicmotion.zoryx.core.notification.NotificationEventBus
+import io.dynamicmotion.zoryx.core.notification.NotificationRemovedEvent
 import io.dynamicmotion.zoryx.core.util.BitmapUtils
 
 class NotiService : NotificationListenerService() {
@@ -43,6 +44,7 @@ class NotiService : NotificationListenerService() {
         Log.d(TAG, "========== NOTIFICATION ==========")
         Log.d(TAG, "Package: $notificationPackage")
         Log.d(TAG, "Title: $title")
+        Log.d(TAG, "ID: ${sbn.id}, Key: ${sbn.key}")
         
         var senderIconCacheKey: String? = null
         var senderName: String? = null
@@ -175,8 +177,9 @@ class NotiService : NotificationListenerService() {
             }
         }
         
-        // App icon
+        // App icon and name
         var appIconCacheKey: String? = null
+        var appName: String? = null
         try {
             val iconResId = notification.icon
             if (iconResId != 0) {
@@ -185,12 +188,24 @@ class NotiService : NotificationListenerService() {
                     appIconCacheKey = storeAppIcon(notificationPackage, drawable, density)
                 }
             }
+            
+            // استخراج اسم التطبيق
+            val appInfo = packageManager.getApplicationInfo(notificationPackage, 0)
+            appName = packageManager.getApplicationLabel(appInfo).toString()
         } catch (e: Exception) {
-            Log.e(TAG, "Error app icon: ${e.message}")
+            Log.e(TAG, "Error app icon/name: ${e.message}")
         }
+        
+        // استخراج معلومات إضافية
+        val subText = extras.getCharSequence(NotificationCompat.EXTRA_SUB_TEXT)?.toString()
+        val progress = extras.getInt(NotificationCompat.EXTRA_PROGRESS, -1)
+        val progressMax = extras.getInt(NotificationCompat.EXTRA_PROGRESS_MAX, 100)
+        val isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
+        val category = notification.category
         
         Log.d(TAG, "========== FINAL ==========")
         Log.d(TAG, "Sender: $senderName")
+        Log.d(TAG, "App: $appName")
         Log.d(TAG, "Cache stats: ${ImageCache.getStats()}")
         
         // Create notification data and emit via Flow
@@ -200,8 +215,20 @@ class NotiService : NotificationListenerService() {
             text = text,
             senderIconCacheKey = senderIconCacheKey,
             appIconCacheKey = appIconCacheKey,
-            timestamp = sbn.postTime
-        )
+            timestamp = sbn.postTime,
+            notificationId = sbn.id,
+            notificationKey = sbn.key,
+            appName = appName,
+            subText = subText,
+            progress = progress,
+            progressMax = progressMax,
+            isOngoing = isOngoing,
+            category = category
+        ).withAutoPriority()
+        
+        Log.d(TAG, "========== EMITTING NOTIFICATION ==========")
+        Log.d(TAG, "Priority: ${notificationData.priority}")
+        Log.d(TAG, "EventBus subscribers: ${NotificationEventBus.subscriberCount()}")
         
         NotificationEventBus.emit(notificationData)
     }
@@ -240,7 +267,20 @@ class NotiService : NotificationListenerService() {
         return key
     }
 
-    override fun onNotificationRemoved(sbn: StatusBarNotification) {}
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        Log.d(TAG, "========== NOTIFICATION REMOVED ==========")
+        Log.d(TAG, "Package: ${sbn.packageName}")
+        Log.d(TAG, "ID: ${sbn.id}, Key: ${sbn.key}")
+        
+        // إرسال حدث الإزالة
+        val removalEvent = NotificationRemovedEvent(
+            notificationId = sbn.id,
+            packageName = sbn.packageName,
+            notificationKey = sbn.key
+        )
+        
+        NotificationEventBus.emitRemoval(removalEvent)
+    }
     
     override fun onListenerConnected() {
         super.onListenerConnected()

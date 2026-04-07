@@ -1,6 +1,9 @@
 package io.dynamicmotion.zoryx.services
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.SharedPreferences
 import android.graphics.PixelFormat
 import android.os.Build
@@ -8,8 +11,12 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.animation.OvershootInterpolator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -41,8 +48,8 @@ import io.dynamicmotion.zoryx.plugins.notification.NotificationPlugin
  * - إنشاء وإدارة نافذة الـ Overlay
  * - تنسيق الـ Plugins عبر PluginManager
  * - عرض محتوى الـ Plugin الحالي
- * 
- * ملاحظة: الإشعارات تُدار الآن عبر NotificationPlugin
+ * - التعامل مع اللمس والتفاعلات
+ * - الرسوم المتحركة للـ expand/collapse
  */
 class OverlayService : AccessibilityService(), 
     SharedPreferences.OnSharedPreferenceChangeListener,
@@ -54,27 +61,11 @@ class OverlayService : AccessibilityService(),
     // Plugin System
     // ═══════════════════════════════════════════════════════════
     
-    /**
-     * مدير الـ Plugins
-     * يدير طابور الـ Plugins وينسق ظهورهم
-     */
     lateinit var pluginManager: PluginManager
         private set
     
-    /**
-     * محتوى الـ Plugin الحالي (Composable)
-     * يُحدّث عند ربط/فك ربط Plugin
-     */
     private val currentPluginContent = mutableStateOf<(@Composable () -> Unit)?>(null)
-    
-    /**
-     * Plugin الحالي المرتبط
-     */
     private val currentPlugin = mutableStateOf<BasePlugin?>(null)
-    
-    /**
-     * قائمة الـ Plugins المسجلة
-     */
     private val registeredPlugins = mutableListOf<BasePlugin>()
     
     // ═══════════════════════════════════════════════════════════
@@ -82,11 +73,6 @@ class OverlayService : AccessibilityService(),
     // ═══════════════════════════════════════════════════════════
     
     private var windowManager: WindowManager? = null
-    
-    /**
-     * ComposeView للـ Overlay
-     * public لكي تتمكن Plugins من استخدامه (مثل postDelayed)
-     */
     var composeView: ComposeView? = null
         private set
     
@@ -101,6 +87,29 @@ class OverlayService : AccessibilityService(),
     private val islandHeight = mutableStateOf(Constants.Prefs.Defaults.HEIGHT)
     private val islandX = mutableStateOf(Constants.Prefs.Defaults.X)
     private val islandY = mutableStateOf(Constants.Prefs.Defaults.Y)
+    
+    // ═══════════════════════════════════════════════════════════
+    // Animation State
+    // ═══════════════════════════════════════════════════════════
+    
+    private var isExpanded = mutableStateOf(false)
+    private var currentAnimator: ValueAnimator? = null
+    
+    // Touch handling
+    private var touchStartX = 0f
+    private var touchStartY = 0f
+    private var touchStartTime = 0L
+    private var isLongPressTriggered = false
+    
+    // عرض الشاشة للحساب التكيفي
+    val screenWidthPx: Int
+        get() = resources.displayMetrics.widthPixels
+    
+    val screenHeightPx: Int
+        get() = resources.displayMetrics.heightPixels
+    
+    val screenWidthDp: Int
+        get() = (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt()
 
     // ═══════════════════════════════════════════════════════════
     // Service Lifecycle
@@ -112,17 +121,12 @@ class OverlayService : AccessibilityService(),
 
         if (isShowing) return
 
-        // تهيئة الـ Preferences
         preferences = IslandPreferencesImpl(this)
         loadPrefs()
         preferences.registerChangeListener(this)
 
-        // ═══════════════════════════════════════════════════════
-        // تهيئة Plugin System
-        // ═══════════════════════════════════════════════════════
         initPluginSystem()
 
-        // إنشاء نافذة الـ Overlay
         try {
             windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
@@ -138,7 +142,8 @@ class OverlayService : AccessibilityService(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                        WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,  // لاكتشاف اللمس خارج الجزيرة
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -154,6 +159,20 @@ class OverlayService : AccessibilityService(),
                 setViewTreeLifecycleOwner(lifecycleOwner)
                 setViewTreeSavedStateRegistryOwner(lifecycleOwner)
                 setContent { IslandContent() }
+                
+                // معالجة اللمس خارج الجزيرة
+                setOnTouchListener { _, event ->
+                    if (event.action == MotionEvent.ACTION_OUTSIDE) {
+                        Log.d(TAG, "Touch outside island - collapsing")
+                        // إذا كانت الجزيرة موسعة، قم بطيها
+                        if (isExpanded.value) {
+                            pluginManager.collapseCurrentPlugin()
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
             }
 
             windowManager?.addView(composeView, layoutParams)
@@ -168,43 +187,23 @@ class OverlayService : AccessibilityService(),
     // Plugin System Initialization
     // ═══════════════════════════════════════════════════════════
     
-    /**
-     * تهيئة نظام الـ Plugins
-     */
     private fun initPluginSystem() {
         Log.d(TAG, "Initializing Plugin System...")
         
-        // إنشاء PluginManager
         pluginManager = PluginManager()
-        
-        // تعيين هذا الـ Service كـ callback
         pluginManager.setCallback(this)
         
-        // ═══════════════════════════════════════════════════════
-        // تسجيل الـ Plugins
-        // ═══════════════════════════════════════════════════════
-        
-        // 1. NotificationPlugin - يدير الإشعارات
         val notificationPlugin = NotificationPlugin()
         registerPlugin(notificationPlugin)
         
         Log.d(TAG, "✅ Plugin System initialized with ${registeredPlugins.size} plugins!")
     }
     
-    /**
-     * تسجيل Plugin جديد
-     */
     private fun registerPlugin(plugin: BasePlugin) {
         if (pluginManager.registerPlugin(plugin)) {
-            // تعيين مرجع OverlayService
             plugin.setOverlayService(this)
-            
-            // استدعاء onCreate
             plugin.onCreate(this)
-            
-            // إضافة للقائمة
             registeredPlugins.add(plugin)
-            
             Log.d(TAG, "📌 Registered plugin: ${plugin.name}")
         } else {
             Log.w(TAG, "⚠️ Failed to register plugin: ${plugin.name}")
@@ -219,13 +218,17 @@ class OverlayService : AccessibilityService(),
         Log.d(TAG, "📌 Plugin bound: ${plugin.name}")
         
         handler.post {
-            // تحديث الـ Plugin الحالي
             currentPlugin.value = plugin
-            
-            // الحصول على محتوى الـ Plugin
             currentPluginContent.value = plugin.onBind()
             
-            // استدعاء onBindComplete
+            // تأخير بسيط للسماح للمحتوى بالتحديث قبل بدء الرسوم المتحركة
+            composeView?.post {
+                // تحريك الجزيرة لحجم compact
+                val compactSize = plugin.getCompactSize()
+                Log.d(TAG, "Animating to compact size: ${compactSize.first}x${compactSize.second} dp")
+                animateIslandSize(compactSize.first, compactSize.second)
+            }
+            
             plugin.onBindComplete()
         }
     }
@@ -234,23 +237,41 @@ class OverlayService : AccessibilityService(),
         Log.d(TAG, "📌 Plugin unbound: ${plugin.name}")
         
         handler.post {
-            // استدعاء onUnbind
             plugin.onUnbind()
-            
-            // مسح المحتوى
             currentPlugin.value = null
             currentPluginContent.value = null
+            isExpanded.value = false
+            
+            // تحريك الجزيرة للعودة لحجم idle
+            animateToIdleSize()
         }
     }
     
     override fun onPluginExpanded(plugin: BasePlugin) {
         Log.d(TAG, "📌 Plugin expanded: ${plugin.name}")
-        // سيتم إضافة الرسوم المتحركة في المرحلة الخامسة
+        isExpanded.value = true
+        
+        // حساب العرض الموسع مثل المشروع المرجعي: عرض الشاشة - 15dp
+        val density = resources.displayMetrics.density
+        val marginPx = (15 * density).toInt()  // 15dp هامش - مطابق للمشروع المرجعي
+        val targetWidthPx = screenWidthPx - marginPx
+        
+        // الحصول على الارتفاع
+        val expandedSize = plugin.getExpandedSize(screenWidthDp)
+        val targetHeightPx = (expandedSize.second * density).toInt()
+        
+        Log.d(TAG, "Expanding: screenWidthPx=$screenWidthPx, marginPx=$marginPx, targetWidthPx=$targetWidthPx")
+        
+        animateIslandSizePx(targetWidthPx, targetHeightPx)
     }
     
     override fun onPluginCollapsed(plugin: BasePlugin) {
         Log.d(TAG, "📌 Plugin collapsed: ${plugin.name}")
-        // سيتم إضافة الرسوم المتحركة في المرحلة الخامسة
+        isExpanded.value = false
+        
+        // تحديث حجم النافذة
+        val compactSize = plugin.getCompactSize()
+        animateIslandSize(compactSize.first, compactSize.second)
     }
     
     override fun onPluginEnqueued(plugin: BasePlugin, position: Int) {
@@ -267,7 +288,89 @@ class OverlayService : AccessibilityService(),
         handler.post {
             currentPlugin.value = null
             currentPluginContent.value = null
+            isExpanded.value = false
+            
+            // تحريك الجزيرة للعودة لحجم idle
+            animateToIdleSize()
         }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // Animation Methods
+    // ═══════════════════════════════════════════════════════════
+    
+    /**
+     * تحريك الجزيرة للعودة لحجم idle الافتراضي
+     */
+    private fun animateToIdleSize() {
+        Log.d(TAG, "Animating to idle size: ${islandWidth.value}x${islandHeight.value} dp")
+        animateIslandSize(islandWidth.value, islandHeight.value)
+    }
+    
+    /**
+     * تحريك حجم الجزيرة (بالبكسل)
+     * @param targetWidthPx العرض المستهدف بالبكسل
+     * @param targetHeightPx الارتفاع المستهدف بالبكسل
+     * @param durationMs مدة الرسوم المتحركة (اختياري، يتم الحساب تلقائياً إذا لم يتم تحديده)
+     */
+    private fun animateIslandSizePx(targetWidthPx: Int, targetHeightPx: Int, durationMs: Int? = null) {
+        currentAnimator?.cancel()
+        
+        val params = layoutParams ?: return
+        
+        // استخدام حجم النافذة الحالي أو حجم idle كبداية
+        val density = resources.displayMetrics.density
+        val idleWidthPx = (islandWidth.value * density).toInt()
+        val idleHeightPx = (islandHeight.value * density).toInt()
+        
+        val startWidth = composeView?.width?.takeIf { it > 0 } ?: idleWidthPx
+        val startHeight = composeView?.height?.takeIf { it > 0 } ?: idleHeightPx
+        
+        Log.d(TAG, "Animating island size: ${startWidth}px -> ${targetWidthPx}px (width), ${startHeight}px -> ${targetHeightPx}px (height)")
+        
+        val widthAnimator = ValueAnimator.ofInt(startWidth, targetWidthPx)
+        val heightAnimator = ValueAnimator.ofInt(startHeight, targetHeightPx)
+        
+        // تحديد المدة: إما المحددة أو بناءً على الحالة
+        val duration = durationMs ?: if (isExpanded.value) {
+            Constants.Timing.EXPAND_ANIMATION_DURATION_MS
+        } else {
+            Constants.Timing.ANIMATION_DURATION_MS
+        }
+        
+        widthAnimator.duration = duration.toLong()
+        heightAnimator.duration = duration.toLong()
+        
+        widthAnimator.interpolator = OvershootInterpolator(1f)
+        heightAnimator.interpolator = OvershootInterpolator(1f)
+        
+        widthAnimator.addUpdateListener { animator ->
+            params.width = animator.animatedValue as Int
+            composeView?.let { windowManager?.updateViewLayout(it, params) }
+        }
+        
+        heightAnimator.addUpdateListener { animator ->
+            params.height = animator.animatedValue as Int
+            composeView?.let { windowManager?.updateViewLayout(it, params) }
+        }
+        
+        widthAnimator.start()
+        heightAnimator.start()
+        
+        currentAnimator = widthAnimator
+    }
+    
+    /**
+     * تحريك حجم الجزيرة (بالـ Dp)
+     * @param targetWidthDp العرض المستهدف بالـ Dp
+     * @param targetHeightDp الارتفاع المستهدف بالـ Dp
+     * @param durationMs مدة الرسوم المتحركة (اختياري)
+     */
+    private fun animateIslandSize(targetWidthDp: Int, targetHeightDp: Int, durationMs: Int? = null) {
+        val density = resources.displayMetrics.density
+        val targetWidthPx = (targetWidthDp * density).toInt()
+        val targetHeightPx = (targetHeightDp * density).toInt()
+        animateIslandSizePx(targetWidthPx, targetHeightPx, durationMs)
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -280,14 +383,13 @@ class OverlayService : AccessibilityService(),
         val height by islandHeight
         val plugin by currentPlugin
         val pluginContent by currentPluginContent
+        val expanded by isExpanded
 
         when {
-            // أولوية: Plugin Content
             plugin != null && pluginContent != null -> {
                 pluginContent!!()
             }
             
-            // أخيراً: الجزيرة الافتراضية
             else -> {
                 Box(
                     modifier = Modifier
@@ -341,13 +443,11 @@ class OverlayService : AccessibilityService(),
     override fun onInterrupt() {}
 
     override fun onDestroy() {
-        // تدمير جميع الـ Plugins
         registeredPlugins.forEach { plugin ->
             plugin.onDestroy()
         }
         registeredPlugins.clear()
         
-        // تدمير PluginManager
         pluginManager.destroy()
 
         preferences.unregisterChangeListener(this)
@@ -370,7 +470,6 @@ class OverlayService : AccessibilityService(),
 
 /**
  * LifecycleOwner للخدمة
- * يسمح باستخدام Compose في الـ Service
  */
 class ServiceLifecycleOwner : LifecycleOwner, SavedStateRegistryOwner {
     private val lifecycleRegistry = LifecycleRegistry(this)

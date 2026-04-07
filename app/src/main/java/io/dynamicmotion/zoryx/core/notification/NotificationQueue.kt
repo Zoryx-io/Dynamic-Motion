@@ -52,8 +52,40 @@ object NotificationQueue {
     fun completeCurrent(): NotificationData? {
         synchronized(this) {
             currentNotification?.let { cleanupNotification(it) }
+            val completed = currentNotification
             currentNotification = null
-            return dequeue()
+            Log.d(TAG, "Completed: ${completed?.packageName}")
+            return completed
+        }
+    }
+    
+    /**
+     * إزالة إشعار من الطابور بواسطة ID و packageName
+     */
+    fun removeById(notificationId: Int, packageName: String): Boolean {
+        synchronized(this) {
+            // البحث في الطابور
+            val toRemove = queue.find { 
+                it.notificationId == notificationId && it.packageName == packageName 
+            }
+            
+            if (toRemove != null) {
+                val removed = queue.remove(toRemove)
+                if (removed) {
+                    cleanupNotification(toRemove)
+                    Log.d(TAG, "Removed from queue: id=$notificationId, package=$packageName (remaining=${queue.size})")
+                }
+                return removed
+            }
+            
+            // التحقق من الإشعار الحالي
+            if (currentNotification?.notificationId == notificationId && 
+                currentNotification?.packageName == packageName) {
+                Log.d(TAG, "Notification is current, marking for removal: id=$notificationId")
+                return false  // سيتعامل معها handleNotificationRemoval
+            }
+            
+            return false
         }
     }
 
